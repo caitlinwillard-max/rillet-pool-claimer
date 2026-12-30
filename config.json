@@ -1,0 +1,34 @@
+{
+  "daily_claim_cap": 40,
+  "score_threshold": 85,
+  "feed_min_score": 0,
+  "require_strong_signal_for_non_allowlisted": true,
+  "poll_interval_s": 2.0,
+  "hot_poll_interval_s": 1.0,
+  "hot_windows_pt": [
+    [
+      "00:55",
+      "02:15"
+    ],
+    [
+      "05:55",
+      "06:15"
+    ],
+    [
+      "14:55",
+      "15:15"
+    ]
+  ],
+  "api_daily_budget": 60000,
+  "api_reserve": 3000,
+  "scheduler_refresh_s": 300,
+  "burst_lead_ms": 300,
+  "burst_interval_ms": 150,
+  "burst_after_s": 10,
+  "validation_backoff_s": 3600,
+  "core_claim_start_pt": "2027-01-04T00:00:00",
+  "blocked_countries_reason": "UK/Ireland accounts can only be claimed by the UK team",
+  "block_uk_ie": true,
+  "new_arrival_log_window_s": 900,
+  "upcoming_gate_window_s": 900
+}

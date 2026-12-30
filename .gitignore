@@ -1,0 +1,16 @@
+secrets/
+*.pem
+sf_token*.json
+.env
+.env.*
+data/
+*.log
+*.jsonl
+status.json
+state.json
+allowlist_sources.json
+STOP
+DRY_RUN
+*.pid
+__pycache__/
+*.pyc

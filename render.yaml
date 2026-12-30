@@ -1,0 +1,24 @@
+# Render Blueprint: always-on background worker with a 1 GB persistent disk.
+# Starter = 0.5 CPU / 512 MB, $7/month; disk billed at $0.25/GB/month (about $7.25/month total).
+services:
+  - type: worker
+    name: pool-claimer
+    runtime: python
+    plan: starter
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 -u claimer.py
+    autoDeploy: false
+    disk:
+      name: claimer-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: SF_TOKEN_JSON
+        sync: false
+      - key: STATUS_WEBHOOK_URL
+        sync: false
