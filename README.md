@@ -9,7 +9,9 @@ Watches John Higgins's Salesforce pool and claims only top-tier fit accounts for
 - `fitgate.py`, `test_fitgate.py`: ICP fit gate and its tests (`python3 test_fitgate.py`)
 - `build_allowlist.py` + `sources/`: rebuilds the allowlist from the Core claim list snapshots
 - `config.json`: caps, thresholds, poll speed (hot-reloaded; change via redeploy)
-- `allowlist.csv`, `allowlist_overrides.csv`, `new-finance-feed.csv`: seeds copied to the disk on first boot
+- `allowlist.csv`: seed copied to the disk on first boot; `allowlist_overrides.csv` is read from the repo on every rebuild
+- `new-finance-feed.csv`: merged into the disk feed on every start (union by account_id). Add rows with `/workspace/pool-claimer-render-ops/push_feed.sh` (commit, push, deploy)
+- `render_status.sh`: latest deploy, HEARTBEAT and claim/error lines via the Render API
 
 ## Environment
 | Var | Required | Purpose |
@@ -29,6 +31,9 @@ When the token is refreshed it is written to `DATA_DIR/sf_token.json` (mode 600)
 - Status: `/var/data/status.json`; every 5 minutes a `HEARTBEAT {...}` line is written to the Render log.
 - Logs: Render log stream, plus `/var/data/claimer.log` (rotates at 20 MB; jsonl files at 50 MB).
 - Run exactly one instance (the disk enforces this). Never run it alongside the old box claimer.
+
+## Tests
+`DATA_DIR=/tmp/x python3 test_fitgate.py && DATA_DIR=/tmp/x python3 test_merge_feed.py`
 
 ## Local test
 ```bash

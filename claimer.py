@@ -29,12 +29,44 @@ STATUS_WEBHOOK_URL = os.environ.get("STATUS_WEBHOOK_URL", "").strip()
 SNAPSHOT_EVERY_S = int(os.environ.get("SNAPSHOT_EVERY_S", "300"))
 LOG_MAX_BYTES = 20 * 1024 * 1024; JSONL_MAX_BYTES = 50 * 1024 * 1024
 
+FEED_HEADER = ["account_id", "company", "domain", "person", "title", "start_date", "source_url"]
+
+def merge_feed(repo_path, data_path):
+    """Union the repo feed into the disk feed by account_id (rows without an id dedupe on the whole row).
+    Disk rows are kept as-is; repo rows not yet on disk are appended. Returns the number of rows added."""
+    def rows(path):
+        if not os.path.exists(path): return [], None
+        with open(path, newline="") as f:
+            rd = csv.DictReader(f); return list(rd), rd.fieldnames
+    disk, dh = rows(data_path); repo, rh = rows(repo_path)
+    header = list(dh or rh or FEED_HEADER)
+    for h in (rh or []):
+        if h and h not in header: header.append(h)
+    key = lambda r: ("id", (r.get("account_id") or "").strip()[:15]) if (r.get("account_id") or "").strip()         else ("row", tuple(sorted((k, (v or "").strip()) for k, v in r.items() if k)))
+    seen = {key(r) for r in disk}; add = []
+    for r in repo:
+        k = key(r)
+        if k in seen or not any((v or "").strip() for v in r.values() if isinstance(v, str)): continue
+        seen.add(k); add.append(r)
+    if add or not os.path.exists(data_path) or header != list(dh or []):
+        tmp = data_path + ".tmp"
+        with open(tmp, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=header, extrasaction="ignore"); w.writeheader()
+            for r in disk + add: w.writerow({k: r.get(k, "") for k in header})
+        os.replace(tmp, data_path)
+    return len(add)
+
 def _seed_data_dir():
-    """First boot on an empty disk: seed the allowlist and feed from the repo copies."""
+    """Every start: seed the allowlist on an empty disk, and merge the repo feed into the disk feed.
+    (allowlist_overrides.csv needs no merge: build_allowlist reads it straight from the repo.)"""
     import shutil
-    for name in ("allowlist.csv", "new-finance-feed.csv"):
-        if not os.path.exists(D(name)) and os.path.exists(P(name)):
-            shutil.copyfile(P(name), D(name))
+    if not os.path.exists(D("allowlist.csv")) and os.path.exists(P("allowlist.csv")):
+        shutil.copyfile(P("allowlist.csv"), D("allowlist.csv"))
+    try:
+        n = merge_feed(P("new-finance-feed.csv"), D("new-finance-feed.csv"))
+        print("feed merge: %d new row(s) from repo" % n, flush=True)
+    except Exception as e:
+        print("feed merge error: %s" % e, flush=True)
 _seed_data_dir()
 
 def _rotate(path, limit):
