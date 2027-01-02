@@ -65,5 +65,16 @@ c.allow["001000000000009AAA"] = {"score": 95, "reason": "z", "action": "review"}
 check("evaluate: allowlist action=review -> review", c.evaluate(dict(base, Id="001000000000009AAA", OwnerId=claimer.JH))[0] == "review")
 check("evaluate: allowlisted with SF <50 emp conflict -> review", c.evaluate(dict(base, Id="001000000000007AAA", OwnerId=claimer.JH, Clay_Employee_Count__c=16))[0] == "review")
 check("evaluate: non-allowlisted Germany -> skip", c.evaluate(dict(base, Id="001000000000010AAA", OwnerId=claimer.JH, BillingCountry="Germany"))[0] == "skip")
+c.pod_segments = {"Non Core", "Core", "Enterprise", "AI-native", "Non Core (Ent Size)"}
+rec2 = dict(top, Id="001000000000040AAA", OwnerId=claimer.JH)
+c.allow = {"001000000000040AAA": {"score": 95, "reason": "x"}}
+check("pod incl. Core: Core still blocked before Jan 4", c.evaluate(dict(rec2, Rillet_Segment__c="Core"))[0] == "skip")
+check("pod incl. Non Core: Non Core still skipped", c.evaluate(dict(rec2, Rillet_Segment__c="Non Core"))[0] == "skip")
+check("Non Core (Ent Size) in pod claims", c.evaluate(dict(rec2, Rillet_Segment__c="Non Core (Ent Size)"))[0] == "claim")
+check("Enterprise claims", c.evaluate(dict(rec2, Rillet_Segment__c="Enterprise"))[0] == "claim")
+import datetime as _dt2
+c.as_of = _dt2.datetime(2027, 1, 4, 8, 0, 1, tzinfo=_dt2.timezone.utc)
+check("Core claims after Jan 4 00:00 PT", c.evaluate(dict(rec2, Rillet_Segment__c="Core"))[0] == "claim")
+c.as_of = None; c.allow = {}
 print("%d/%d passed" % (sum(1 for _, x in cases if x), len(cases)))
 sys.exit(0 if all(x for _, x in cases) else 1)

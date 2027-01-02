@@ -91,6 +91,7 @@ DEFAULT_CONFIG = {
     "core_claim_start_pt": "2027-01-04T00:00:00",
     "blocked_countries_reason": "UK/Ireland accounts can only be claimed by the UK team",
     "block_uk_ie": True,
+    "blocked_segments": ["Strategic", "Non Core"],
     "new_arrival_log_window_s": 900,
     "upcoming_gate_window_s": 900,
 }
@@ -317,12 +318,15 @@ class Claimer:
             log("pod segment refresh failed: %s" % e)
 
     def segment_ok(self, rec):
+        # Caitlin's rules hold even if the pod's segment list changes: never Strategic or Non Core,
+        # and Core only from core_claim_start_pt.
         seg = (rec.get("Rillet_Segment__c") or "").strip()
-        if not seg or seg in self.pod_segments: return True, ""
+        if seg in self.cfg.get("blocked_segments", ["Strategic", "Non Core"]): return False, "segment %s never auto-claimed" % seg
         if seg == "Core":
             start = dt.datetime.fromisoformat(self.cfg["core_claim_start_pt"]).replace(tzinfo=PT)
             if (getattr(self, "as_of", None) or now_utc()) >= start: return True, ""
             return False, "Core segment not claimable until %s PT" % self.cfg["core_claim_start_pt"]
+        if not seg or seg in self.pod_segments: return True, ""
         return False, "segment %s not in pod" % seg
 
     # ---------- evaluation ----------
