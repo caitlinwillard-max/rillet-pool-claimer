@@ -30,5 +30,14 @@
   "blocked_countries_reason": "UK/Ireland accounts can only be claimed by the UK team",
   "block_uk_ie": true,
   "new_arrival_log_window_s": 900,
-  "upcoming_gate_window_s": 900
+  "upcoming_gate_window_s": 900,
+  "blocked_segments": [
+    "Strategic",
+    "Non Core"
+  ],
+  "fit_only_enabled": true,
+  "fit_only_arrival_window_days": 7,
+  "fit_only_min_markers": 2,
+  "recent_cooldown_catchup_s": 1800,
+  "dup_check_cache_s": 3600
 }

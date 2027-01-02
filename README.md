@@ -39,3 +39,12 @@ When the token is refreshed it is written to `DATA_DIR/sf_token.json` (mode 600)
 ```bash
 DATA_DIR=/tmp/pc-test/data SF_TOKEN_FILE=/tmp/pc-test/token.json SF_DISABLE_REFRESH=1 python3 -u claimer.py --dry-run
 ```
+
+## Claim rules (Jan 1, 2027)
+An account in John Higgins's pool is auto-claimed when any one of these holds, subject to the guards below:
+1. **Really good fit, new to the pool** (`fitgate.really_good_fit`): strong ICP (software, SaaS, AI, software-led or suitable financial services; 50+ employees known; no disqualifier), US/Canada/Australia HQ, not on NetSuite, not acquired, and 2+ fit markers (VC round Series A-E/Growth, Tiger/High priority, QuickBooks/Xero/spreadsheets, Stripe/Ramp/Brex/Chargebee, multi-entity, Clay ICP Qualified). Only for accounts that arrived (Owner_Last_Updated__c, else CreatedDate) after the fit-only path went live (`DATA_DIR/fit_path_since.json`, written once) and within 7 days; claimed at cooldown end.
+2. **New finance leader** (CFO, VP Finance, Controller, Head of Finance) in the new-finance feed, on a strong-ICP account.
+3. **Hiring for one of those roles** (feed title "Job post: ..."). Titles ending ", double points" (post mentions AI, ERP or an implementation) score double (50 / 40) and fire first; the feed merge and push_feed upgrade an existing row to double points.
+Plus the 309-account allowlist at score 85+.
+
+Guards: 40 claims/day; Strategic and Non Core never; Core only from 2027-01-04 00:00 PT (even if the pod lists it); UK/Ireland blocked; competitors, accounting firms, banks, insurers, lenders, public companies and duplicates another rep owns (same domain or exact name) are skipped. Company size is never a reason to skip.

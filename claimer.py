@@ -5,6 +5,9 @@ Claims only top-tier fit accounts out of John Higgins's pool:
   * allowlisted accounts: exact-second burst at Pool_Cooldown_Until__c, or instantly if green
   * new-finance-feed matches: top priority, same handling
   * non-allowlisted new green arrivals: strong ICP + strong signal + score >= threshold
+  * fit-only: a really good fit (fitgate.really_good_fit) that newly arrived in the pool after the fit-only
+    path went live (FIT_SINCE on the disk) and within fit_only_arrival_window_days; claimed at cooldown end
+  * duplicates of an account another rep owns (same domain or exact name) are never auto-claimed
 The only write it ever performs is PATCH Account.OwnerId (John Higgins -> Caitlin), guarded by
 If-Unmodified-Since so it can never take an account someone else just claimed.
 """
@@ -25,6 +28,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 D = lambda *a: os.path.join(DATA_DIR, *a)
 CLAIMS, SKIPS, STATUS, STATE, STOP, LOG = D("claims.jsonl"), D("skipped.jsonl"), D("status.json"), D("state.json"), D("STOP"), D("claimer.log")
 ALLOW, FEED, CONFIG = D("allowlist.csv"), D("new-finance-feed.csv"), P("config.json")
+FIT_SINCE = D("fit_path_since.json")   # when the fit-only path first went live; kept across redeploys
 STATUS_WEBHOOK_URL = os.environ.get("STATUS_WEBHOOK_URL", "").strip()
 SNAPSHOT_EVERY_S = int(os.environ.get("SNAPSHOT_EVERY_S", "300"))
 LOG_MAX_BYTES = 20 * 1024 * 1024; JSONL_MAX_BYTES = 50 * 1024 * 1024
@@ -33,7 +37,8 @@ FEED_HEADER = ["account_id", "company", "domain", "person", "title", "start_date
 
 def merge_feed(repo_path, data_path):
     """Union the repo feed into the disk feed by account_id (rows without an id dedupe on the whole row).
-    Disk rows are kept as-is; repo rows not yet on disk are appended. Returns the number of rows added."""
+    Disk rows are kept as-is, except that a repo row marked "double points" upgrades a disk row for the same
+    account that is not; repo rows not yet on disk are appended. Returns the number of rows added or upgraded."""
     def rows(path):
         if not os.path.exists(path): return [], None
         with open(path, newline="") as f:
@@ -43,18 +48,22 @@ def merge_feed(repo_path, data_path):
     for h in (rh or []):
         if h and h not in header: header.append(h)
     key = lambda r: ("id", (r.get("account_id") or "").strip()[:15]) if (r.get("account_id") or "").strip()         else ("row", tuple(sorted((k, (v or "").strip()) for k, v in r.items() if k)))
-    seen = {key(r) for r in disk}; add = []
+    seen = {key(r) for r in disk}; add = []; upgraded = 0
+    pos = {key(r): n for n, r in enumerate(disk) if key(r)[0] == "id"}
+    dbl = lambda r: "double points" in (r.get("title") or "").lower()
     for r in repo:
         k = key(r)
+        if k in pos and dbl(r) and not dbl(disk[pos[k]]):
+            disk[pos[k]] = r; upgraded += 1; continue
         if k in seen or not any((v or "").strip() for v in r.values() if isinstance(v, str)): continue
         seen.add(k); add.append(r)
-    if add or not os.path.exists(data_path) or header != list(dh or []):
+    if add or upgraded or not os.path.exists(data_path) or header != list(dh or []):
         tmp = data_path + ".tmp"
         with open(tmp, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=header, extrasaction="ignore"); w.writeheader()
             for r in disk + add: w.writerow({k: r.get(k, "") for k in header})
         os.replace(tmp, data_path)
-    return len(add)
+    return len(add) + upgraded
 
 def _seed_data_dir():
     """Every start: seed the allowlist on an empty disk, and merge the repo feed into the disk feed.
@@ -94,6 +103,11 @@ DEFAULT_CONFIG = {
     "blocked_segments": ["Strategic", "Non Core"],
     "new_arrival_log_window_s": 900,
     "upcoming_gate_window_s": 900,
+    "fit_only_enabled": True,
+    "fit_only_arrival_window_days": 7,   # fit-only path: arrived after FIT_SINCE and at most this many days ago
+    "fit_only_min_markers": 2,
+    "recent_cooldown_catchup_s": 1800,   # scheduler also re-checks accounts whose cooldown ended this recently
+    "dup_check_cache_s": 3600,
 }
 
 FIELDS = ("Id,Name,OwnerId,SystemModstamp,LastModifiedDate,Owner_Last_Updated__c,Pool_Cooldown_Until__c,Pool_Status__c,"
@@ -102,7 +116,7 @@ FIELDS = ("Id,Name,OwnerId,SystemModstamp,LastModifiedDate,Owner_Last_Updated__c
           "NumberOfEmployees,Clay_Employee_Count__c,BillingCountry,ShippingCountry,HQ_Country__c,Clay_HQ_Country__c,"
           "Clay_Flagged_ERP__c,Legacy_ERP__c,Tech_Stack__c,Tech_Stack_Enrichment__c,Tech_Stack_Other__c,Latest_Funding_Stage__c,"
           "Strategic_Priority__c,FinTech_Stack_Billing__c,FinTech_Stack_Credit_Card__c,FinTech_Stack_CRM__c,FinTech_Stack_Rimbursements__c,"
-          "Multi_Entity__c,Website,Domain__c")
+          "Multi_Entity__c,Website,Domain__c,CreatedDate")
 # textarea fields cannot be filtered but can be selected; all fine for SELECT
 
 def now_utc(): return dt.datetime.now(UTC)
@@ -166,6 +180,18 @@ def snapshot_loop(stop_evt):
         except Exception as e:
             log("snapshot error %s: %s" % (type(e).__name__, str(e)[:200]))
 
+def load_fit_since(path=None):
+    """Time the fit-only path first went live. Written once; redeploys keep the original value."""
+    path = path or FIT_SINCE
+    try:
+        return dt.datetime.fromisoformat(json.load(open(path))["since_utc"]).astimezone(UTC)
+    except Exception:
+        t = dt.datetime.now(UTC).replace(microsecond=0)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f: json.dump({"since_utc": t.isoformat(), "since_pt": t.astimezone(PT).isoformat()}, f)
+        os.replace(tmp, path)
+        return t
+
 def norm_name(n):
     n = (n or "").lower()
     n = re.sub(r"[^a-z0-9 ]+", " ", n)
@@ -196,6 +222,8 @@ class Claimer:
         self.api_day = None; self.api_base = 0
         self.claims_today = 0; self.claims_day = None
         self.last_sched_refresh = 0; self.errors = []
+        self.dup_cache = {}      # id -> (checked_at, owner name or "")
+        self.fit_since = load_fit_since()
         self.load_state()
 
     # ---------- persistence ----------
@@ -330,7 +358,44 @@ class Claimer:
         return False, "segment %s not in pod" % seg
 
     # ---------- evaluation ----------
+    def arrived_at(self, rec):
+        return parse_sf(rec.get("Owner_Last_Updated__c")) or parse_sf(rec.get("CreatedDate"))
+
+    def is_new_arrival(self, rec):
+        """Arrived in the pool after the fit-only path went live, and recently enough (cooldown waits included)."""
+        at = self.arrived_at(rec)
+        if at is None or at < self.fit_since: return False
+        now = getattr(self, "as_of", None) or now_utc()
+        return (now - at).total_seconds() <= self.cfg["fit_only_arrival_window_days"] * 86400
+
+    def duplicate_owner(self, rec):
+        """Name of another rep who owns an account with the same domain or exact name, else ''."""
+        i = rec["Id"]; hit = self.dup_cache.get(i)
+        if hit and time.time() - hit[0] < self.cfg["dup_check_cache_s"]: return hit[1]
+        conds = []
+        d = norm_domain(rec.get("Domain__c") or rec.get("Website"))
+        if d and re.match(r"^[a-z0-9.-]+\.[a-z]{2,}$", d): conds.append("Domain__c = '%s'" % d)
+        nm = (rec.get("Name") or "").replace("\\", "").replace("'", "\\'")
+        if nm: conds.append("Name = '%s'" % nm)
+        owner = ""
+        if conds:
+            try:
+                rows = self.sf.query("SELECT Id, OwnerId, Owner.Name FROM Account WHERE Id != '%s' AND OwnerId NOT IN ('%s','%s','%s') AND (%s) LIMIT 3"
+                                     % (i, JH, CAITLIN, KRISTEN, " OR ".join(conds)))
+                if rows: owner = (rows[0].get("Owner") or {}).get("Name") or rows[0].get("OwnerId") or "another owner"
+            except Exception as e:
+                log("duplicate check failed %s: %s" % (i, str(e)[:160])); return "unknown (duplicate check failed)"
+        self.dup_cache[i] = (time.time(), owner)
+        return owner
+
     def evaluate(self, rec):
+        dec, info = self._evaluate(rec)
+        if dec == "claim" and info.get("kind") in ("fit", "rule", "feed"):
+            dup = self.duplicate_owner(rec)
+            if dup: return "skip", dict(info, reason="possible duplicate owned by %s" % dup)
+        return dec, info
+
+    def _evaluate(self, rec):
         """Return (decision, info). decision in claim|skip|review."""
         i = rec["Id"]; thr = self.cfg["score_threshold"]
         fm = self.feed_match(rec)
@@ -353,12 +418,21 @@ class Claimer:
             if live["strong_icp"] or a:
                 score = max(live["score"], (a or {}).get("score", 0))
                 if score >= self.cfg["feed_min_score"]:
-                    return "claim", dict(info, kind="feed", priority=0, score=score, reason="new-finance feed match; " + "; ".join(live["signals"]))
+                    # double-points job posts (mention AI, ERP or an implementation) go first
+                    return "claim", dict(info, kind="feed", priority=-1 if live["double"] else 0, score=score,
+                                         reason="new-finance feed match; " + "; ".join(live["signals"]))
             return "review", dict(info, reason="feed match but ICP not confirmed strong from Salesforce fields")
+        fit_ok, fit_why = (False, [])
+        if self.cfg.get("fit_only_enabled", True) and self.is_new_arrival(rec):
+            fit_ok, fit_why = fitgate.really_good_fit(rec, live, self.cfg["fit_only_min_markers"])
+        fit_claim = lambda: ("claim", dict(info, kind="fit", priority=1, score=max(live["score"], (a or {}).get("score", 0)),
+                                           reason="really good fit, new to the pool: " + "; ".join(live["why"] + fit_why)))
         if a:
             score = max(live["score"], a["score"])
             if score >= thr: return "claim", dict(info, kind="allowlist", priority=1, score=score, reason=a.get("reason") or "allowlisted")
+            if fit_ok: return fit_claim()
             return "skip", dict(info, score=score, reason="allowlisted but score %.0f < threshold %s" % (score, thr))
+        if fit_ok: return fit_claim()
         if not live["strong_icp"]:
             return "skip", dict(info, score=live["score"], reason="not a clear strong ICP fit (%s)" % ", ".join(live["why"]) )
         if self.cfg["require_strong_signal_for_non_allowlisted"] and not live["signals"]:
@@ -543,8 +617,10 @@ class Claimer:
             if comp: recs += self.sf.query("SELECT %s FROM Account WHERE OwnerId='%s' AND Name='%s' LIMIT 5" % (FIELDS, JH, comp))
         # non-allowlisted accounts whose cooldown ends soon: gate them too
         soon = now_utc() + dt.timedelta(seconds=self.cfg["upcoming_gate_window_s"])
+        # (plus cooldowns that ended recently, so a restart or missed poll cannot drop a claimable account)
+        back = now_utc() - dt.timedelta(seconds=self.cfg["recent_cooldown_catchup_s"])
         recs += self.sf.query("SELECT %s FROM Account WHERE OwnerId='%s' AND Pool_Cooldown_Until__c > %s AND Pool_Cooldown_Until__c <= %s"
-                              % (FIELDS, JH, sf_lit(now_utc()), sf_lit(soon)))
+                              % (FIELDS, JH, sf_lit(back), sf_lit(soon)))
         seen = {}
         for r in recs: seen[r["Id"]] = r
         greens, sched = [], {}
@@ -658,6 +734,7 @@ class Claimer:
              "stopped": self.stopped(), "allowlist": len(self.allow),
              "allowlist_at_threshold": sum(1 for v in self.allow.values() if v["score"] >= self.cfg["score_threshold"]),
              "feed_rows": len(self.feed), "pod_segments": sorted(self.pod_segments),
+             "fit_only_since_pt": pts(self.fit_since) if getattr(self, "fit_since", None) else None,
              "claims_today": self.claims_today, "cap": self.cfg["daily_claim_cap"], "inflight": sorted(self.inflight),
              "api_calls_today_by_me": self.api_calls_today(), "poll_interval_s": round(self.interval(), 2),
              "poll_p50_ms": int(lat[len(lat) // 2] * 1000) if lat else None,
